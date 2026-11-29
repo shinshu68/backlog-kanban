@@ -24,6 +24,16 @@ import {
   shouldReloadOnChange,
 } from "./core/autoRefresh";
 import { loadKanbanState, locateBacklog } from "./core/kanbanState";
+import {
+  createPoller,
+  decidePollTarget,
+  hasPollTargetChanged,
+  isWslUncPath,
+  takeDirSnapshot,
+  type FileSnapshot,
+  type Poller,
+  type PollTarget,
+} from "./core/polling";
 import { readGitInfo } from "./core/projectName";
 import { projectPickItems } from "./core/projectPicker";
 import { createTtlCache } from "./core/ttlCache";
@@ -38,6 +48,7 @@ import {
 const PANEL_VIEW_TYPE = "backlogKanban";
 const GIT_INFO_TTL_MS = 60_000;
 const RELOAD_DELAY_MS = 200;
+const POLL_INTERVAL_MS = 3_000;
 
 const getGitInfo = createTtlCache(readGitInfo, GIT_INFO_TTL_MS);
 const getWslBacklogDir = createResolveCache(() => resolveWslBacklogDir());
@@ -56,6 +67,10 @@ let triggerPaths: string[] | undefined;
 let latestMessage: RenderMessage | undefined;
 /** backlog-data のフォルダの監視。監視しているフォルダのパスと組にして、フォルダが変わったら張り直す */
 let backlogWatcher: { dir: string; disposable: vscode.Disposable } | undefined;
+/** 一定間隔で確かめる対象。確かめなくてよいときと、読み込み中は undefined */
+let pollTarget: PollTarget | undefined;
+/** 開いているカンバンのタブの、一定間隔の確認。タブがなければ undefined */
+let poller: Poller | undefined;
 /** 開いているカンバンのタブの読み直しを予約する。タブがなければ undefined */
 let scheduleReload: (() => void) | undefined;
 /** 最後に始めた読み込みの番号。古い読み込みの結果で描き直さないために使う */
@@ -179,11 +194,14 @@ async function showKanban(project?: string): Promise<void> {
 async function reloadKanban(panel: vscode.WebviewPanel): Promise<void> {
   const loadId = ++latestLoadId;
   triggerPaths = undefined;
+  pollTarget = undefined;
+  poller?.stop();
   let screen: ScreenState;
   let projects: string[] = [];
-  let watchDir: string | undefined;
+  let location: BacklogDirResolution | undefined;
+  let before: FileSnapshot | undefined;
   try {
-    const location = await currentBacklogDir();
+    location = await currentBacklogDir();
     if (location.kind === "unavailable") {
       screen = {
         kind: "backlogDirUnavailable",
@@ -191,7 +209,10 @@ async function reloadKanban(panel: vscode.WebviewPanel): Promise<void> {
         message: location.message,
       };
     } else {
-      watchDir = location.dir;
+      // 読み込みの間の変更を次の確認で拾えるよう、読み込む前の様子を比べる元にする
+      if (isWslUncPath(location.dir)) {
+        before = await takeDirSnapshot(location.dir);
+      }
       const state = await loadKanbanState({
         folderPath: firstLocalFolderPath(),
         backlogDir: location.dir,
@@ -212,10 +233,19 @@ async function reloadKanban(panel: vscode.WebviewPanel): Promise<void> {
   if (panel !== currentPanel || loadId !== latestLoadId) {
     return;
   }
-  watchBacklogDir(watchDir);
+  // WSL の UNC パスは変更の知らせが届かないため、監視せずに一定間隔で確かめる
+  watchBacklogDir(
+    location?.kind === "resolved" && !isWslUncPath(location.dir)
+      ? location.dir
+      : undefined,
+  );
   shownProject = screen.kind === "board" ? screen.projectName : undefined;
   triggerPaths =
     screen.kind === "board" ? reloadTriggerPaths(screen) : undefined;
+  pollTarget = location && decidePollTarget({ location, triggerPaths, before });
+  if (panel.visible) {
+    poller?.start();
+  }
   panel.title =
     screen.kind === "board"
       ? `Backlog: ${screen.projectName}`
@@ -260,6 +290,19 @@ function createPanel(): vscode.WebviewPanel {
     RELOAD_DELAY_MS,
   );
   scheduleReload = () => reload.schedule();
+  poller = createPoller(() => checkPollTarget(panel), POLL_INTERVAL_MS);
+  // 見えていない間は確かめず、前に出たらすぐ確かめる
+  let wasVisible = panel.visible;
+  panel.onDidChangeViewState(() => {
+    if (panel.visible !== wasVisible) {
+      wasVisible = panel.visible;
+      if (panel.visible) {
+        poller?.checkNow();
+      } else {
+        poller?.stop();
+      }
+    }
+  });
   const configListener = vscode.workspace.onDidChangeConfiguration((event) => {
     if (event.affectsConfiguration(BACKLOG_DIR_SETTING)) {
       reload.schedule();
@@ -273,6 +316,9 @@ function createPanel(): vscode.WebviewPanel {
   panel.onDidDispose(() => {
     reload.cancel();
     scheduleReload = undefined;
+    poller?.stop();
+    poller = undefined;
+    pollTarget = undefined;
     watchBacklogDir(undefined);
     configListener.dispose();
     folderListener.dispose();
@@ -284,6 +330,20 @@ function createPanel(): vscode.WebviewPanel {
   });
   currentPanel = panel;
   return panel;
+}
+
+/**
+ * 一定間隔の確認の対象が前回から変わっていれば、読み直す。
+ */
+async function checkPollTarget(panel: vscode.WebviewPanel): Promise<void> {
+  const target = pollTarget;
+  if (
+    target &&
+    (await hasPollTargetChanged(target, currentBacklogDir)) &&
+    target === pollTarget
+  ) {
+    await reloadKanban(panel);
+  }
 }
 
 /**
