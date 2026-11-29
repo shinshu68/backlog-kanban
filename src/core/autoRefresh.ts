@@ -1,18 +1,43 @@
 import * as path from "node:path";
 
+import type { KanbanState } from "./kanbanState";
+
+/**
+ * 表示中のカンバンを変えうるファイルのパスを返す。
+ * 表示中のファイルと、それより優先順位の高い候補のファイルを返す。
+ * 優先順位の低い候補のファイルは、表示中のファイルがある限り表示に使われないため含めない。
+ */
+export function reloadTriggerPaths(
+  state: Extract<KanbanState, { kind: "board" }>,
+): string[] {
+  const backlogDir = path.dirname(state.filePath);
+  const shownIndex = state.candidates.indexOf(state.projectName);
+  return state.candidates
+    .slice(0, shownIndex + 1)
+    .map((name) => path.join(backlogDir, `${name}.md`));
+}
+
 /**
  * バックログのフォルダのファイルが変わったときに、カンバンを読み直すかを決める。
- * shownFilePath はカンバンに表示中のファイルのパスで、カンバン以外の画面 (一覧から選ぶ画面など) では undefined。
- * カンバンの表示中は表示中のファイルの変更だけで読み直し、それ以外の画面ではどのファイルの変更でも読み直す。
+ * triggerPaths は reloadTriggerPaths で求めたパスで、undefined ならどのファイルの変更でも読み直す。
  */
 export function shouldReloadOnChange(
   changedPath: string,
-  shownFilePath: string | undefined,
+  triggerPaths: readonly string[] | undefined,
 ): boolean {
-  return (
-    shownFilePath === undefined ||
-    path.resolve(changedPath) === path.resolve(shownFilePath)
+  if (triggerPaths === undefined) {
+    return true;
+  }
+  const changed = comparablePath(changedPath);
+  return triggerPaths.some(
+    (triggerPath) => comparablePath(triggerPath) === changed,
   );
+}
+
+// Windows では、監視から届くパスはドライブ文字が小文字 (c:\...)、設定の値などから作るパスは大文字 (C:\...) のことがあるため、
+// ドライブ文字だけ大文字にそろえる。ほかの部分は、大文字・小文字を区別する WSL 側のパスもあるためそろえない
+function comparablePath(p: string): string {
+  return path.resolve(p.replace(/^[a-z](?=:)/, (drive) => drive.toUpperCase()));
 }
 
 export interface Debouncer {
