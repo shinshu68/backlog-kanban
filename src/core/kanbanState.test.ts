@@ -75,8 +75,8 @@ describe("loadKanbanState", () => {
 
   it(
     "ファイルは見つかったが読めないときは、ファイルのパスと理由を返す",
-    // root は権限を外しても読めてしまうため、この確かめ方ができない
-    { skip: process.getuid?.() === 0 },
+    // root と Windows は権限を外しても読めてしまうため、この確かめ方ができない
+    { skip: process.platform === "win32" || process.getuid?.() === 0 },
     async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "backlog-kanban-"));
       const filePath = path.join(dir, "unreadable.md");

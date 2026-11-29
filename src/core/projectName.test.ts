@@ -71,7 +71,9 @@ function isolateGitEnv(ceiling: string): void {
       delete process.env[key];
     }
   }
-  process.env.GIT_CONFIG_GLOBAL = os.devNull;
+  // Windows の git は os.devNull (\\.\nul) を開けないため、NUL を渡す
+  process.env.GIT_CONFIG_GLOBAL =
+    process.platform === "win32" ? "NUL" : os.devNull;
   process.env.GIT_CONFIG_NOSYSTEM = "1";
   process.env.GIT_CEILING_DIRECTORIES = ceiling;
 }
@@ -90,7 +92,8 @@ describe("readGitInfo", () => {
   let savedEnv: NodeJS.ProcessEnv;
 
   before(() => {
-    tmpRoot = fs.realpathSync(
+    // Windows の一時フォルダは 8.3 形式の短い名前のことがあり、git の返すパスと一致させるため native で解決する
+    tmpRoot = fs.realpathSync.native(
       fs.mkdtempSync(path.join(os.tmpdir(), "backlog-kanban-")),
     );
     savedEnv = { ...process.env };
@@ -115,10 +118,9 @@ describe("readGitInfo", () => {
 
     const info = await readGitInfo(sub);
 
-    assert.deepEqual(info, {
-      originUrl: "git@github.com:user/remote-name.git",
-      topLevel: repo,
-    });
+    assert.equal(info.originUrl, "git@github.com:user/remote-name.git");
+    // Windows の git は `/` 区切りで返すため、区切りをそろえて比べる
+    assert.equal(path.resolve(info.topLevel ?? ""), repo);
   });
 
   it("origin がないリポジトリでは、トップディレクトリだけを読む", async () => {
@@ -128,7 +130,8 @@ describe("readGitInfo", () => {
 
     const info = await readGitInfo(repo);
 
-    assert.deepEqual(info, { originUrl: undefined, topLevel: repo });
+    assert.equal(info.originUrl, undefined);
+    assert.equal(path.resolve(info.topLevel ?? ""), repo);
   });
 
   it("リポジトリでないフォルダでは、どちらも読まない", async () => {
