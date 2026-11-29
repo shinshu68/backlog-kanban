@@ -49,7 +49,8 @@ export async function readGitInfo(
 ): Promise<GitInfo> {
   let timedOut = false;
   const runGit = async (args: string[]): Promise<string | undefined> => {
-    const result = await run("git", ["-C", folderPath, ...args], {
+    const command = gitCommand(folderPath, args, process.platform);
+    const result = await run(command.file, command.args, {
       timeoutMs: GIT_TIMEOUT_MS,
     });
     timedOut ||= result.timedOut;
@@ -63,6 +64,39 @@ export async function readGitInfo(
     runGit(["rev-parse", "--show-toplevel"]),
   ]);
   return timedOut ? { originUrl, topLevel, timedOut } : { originUrl, topLevel };
+}
+
+/**
+ * フォルダで git を実行するコマンドを返す。
+ * Windows で WSL 側のフォルダ (`\\wsl.localhost\<ディストリビューション>\...`) を開いているときは、WSL 側の git を呼ぶ。
+ */
+export function gitCommand(
+  folderPath: string,
+  args: readonly string[],
+  platform: NodeJS.Platform,
+): { file: string; args: string[] } {
+  // Windows の git は、所有者が違う WSL 側のリポジトリを dubious ownership で拒むため。
+  // safe.directory を渡すと、他人の置いた設定でコマンドが動くのを防ぐ保護が外れるため使わない
+  const wsl =
+    platform === "win32"
+      ? /^\\\\wsl(?:\.localhost|\$)\\([^\\]+)(\\.*)?$/i.exec(folderPath)
+      : null;
+  if (!wsl) {
+    return { file: "git", args: ["-C", folderPath, ...args] };
+  }
+  const [, distro, rest = "\\"] = wsl;
+  return {
+    file: "wsl.exe",
+    args: [
+      "-d",
+      distro,
+      "--cd",
+      rest.replace(/\\/g, "/"),
+      "-e",
+      "git",
+      ...args,
+    ],
+  };
 }
 
 // Windows の git は `C:/Users/...` のように `/` 区切りでパスを返すため、

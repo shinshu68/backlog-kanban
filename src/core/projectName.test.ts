@@ -7,6 +7,7 @@ import * as path from "node:path";
 
 import {
   projectNameCandidates,
+  gitCommand,
   readGitInfo,
   repoNameFromUrl,
 } from "./projectName";
@@ -86,6 +87,38 @@ function restoreEnv(saved: NodeJS.ProcessEnv): void {
   }
   Object.assign(process.env, saved);
 }
+
+describe("gitCommand", () => {
+  it("Windows で WSL 側のフォルダなら、そのディストリビューションの git を wsl.exe で呼ぶ", () => {
+    for (const host of ["wsl.localhost", "wsl$"]) {
+      assert.deepEqual(
+        gitCommand(`\\\\${host}\\Ubuntu\\home\\user\\my project`, ["status"], "win32"),
+        {
+          file: "wsl.exe",
+          args: ["-d", "Ubuntu", "--cd", "/home/user/my project", "-e", "git", "status"],
+        },
+      );
+    }
+  });
+
+  it("ディストリビューションの直下は / に移る", () => {
+    assert.deepEqual(
+      gitCommand("\\\\wsl.localhost\\Ubuntu", ["status"], "win32").args,
+      ["-d", "Ubuntu", "--cd", "/", "-e", "git", "status"],
+    );
+  });
+
+  it("Windows のローカルのフォルダと、Windows 以外では、git をそのまま呼ぶ", () => {
+    assert.deepEqual(gitCommand("C:\\work\\a", ["status"], "win32"), {
+      file: "git",
+      args: ["-C", "C:\\work\\a", "status"],
+    });
+    assert.deepEqual(gitCommand("/home/user/a", ["status"], "linux"), {
+      file: "git",
+      args: ["-C", "/home/user/a", "status"],
+    });
+  });
+});
 
 describe("readGitInfo", () => {
   let tmpRoot: string;
