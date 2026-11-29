@@ -121,6 +121,7 @@ describe("readGitInfo", () => {
     assert.equal(info.originUrl, "git@github.com:user/remote-name.git");
     // Windows の git は `/` 区切りで返すため、区切りをそろえて比べる
     assert.equal(path.resolve(info.topLevel ?? ""), repo);
+    assert.equal(info.timedOut, undefined);
   });
 
   it("origin がないリポジトリでは、トップディレクトリだけを読む", async () => {
@@ -132,6 +133,21 @@ describe("readGitInfo", () => {
 
     assert.equal(info.originUrl, undefined);
     assert.equal(path.resolve(info.topLevel ?? ""), repo);
+  });
+
+  it("git が時間内に応答しなければ、timedOut を付けて返す", async () => {
+    const info = await readGitInfo(tmpRoot, async () => ({
+      exitCode: null,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+      timedOut: true,
+    }));
+
+    assert.deepEqual(info, {
+      originUrl: undefined,
+      topLevel: undefined,
+      timedOut: true,
+    });
   });
 
   it("リポジトリでないフォルダでは、どちらも読まない", async () => {

@@ -1,8 +1,8 @@
-import { execFile } from "node:child_process";
 import { stat } from "node:fs/promises";
 import * as path from "node:path";
 
 import { defaultBacklogDir } from "./backlogLocation";
+import { runCommand, type RunCommand } from "./runCommand";
 
 /** WSL が止まっているときの起動を待つための上限 */
 const WSL_TIMEOUT_MS = 10_000;
@@ -74,22 +74,6 @@ async function isDirectory(dir: string): Promise<boolean> {
   }
 }
 
-export interface CommandResult {
-  exitCode: number | null;
-  stdout: Buffer;
-  stderr: Buffer;
-  /** 上限の時間を過ぎて止めたとき true */
-  timedOut: boolean;
-  /** コマンドを起動できなかったとき (コマンドがないなど) の理由 */
-  spawnError?: string;
-}
-
-export type RunCommand = (
-  file: string,
-  args: readonly string[],
-  options: { timeoutMs: number; env: Readonly<Record<string, string>> },
-) => Promise<CommandResult>;
-
 /**
  * wsl.exe で WSL 側の `~/.claude/backlog-data` を Windows の形式のパスにして返す。
  * 求められなければ、理由を書いたエラーで reject する。
@@ -121,39 +105,6 @@ export async function resolveWslBacklogDir(
     );
   }
   return output;
-}
-
-function runCommand(
-  file: string,
-  args: readonly string[],
-  options: { timeoutMs: number; env: Readonly<Record<string, string>> },
-): Promise<CommandResult> {
-  return new Promise((resolve) => {
-    execFile(
-      file,
-      [...args],
-      {
-        encoding: "buffer",
-        timeout: options.timeoutMs,
-        env: { ...process.env, ...options.env },
-        windowsHide: true,
-      },
-      (error, stdout, stderr) => {
-        const code = (error as { code?: unknown } | null)?.code;
-        const timedOut = !!(error as { killed?: boolean } | null)?.killed;
-        resolve({
-          exitCode: error ? (typeof code === "number" ? code : null) : 0,
-          stdout,
-          stderr,
-          timedOut,
-          spawnError:
-            error && typeof code === "string" && !timedOut
-              ? error.message
-              : undefined,
-        });
-      },
-    );
-  });
 }
 
 /**

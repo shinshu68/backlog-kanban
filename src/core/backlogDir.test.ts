@@ -8,9 +8,8 @@ import {
   createResolveCache,
   resolveBacklogDir,
   resolveWslBacklogDir,
-  type CommandResult,
-  type RunCommand,
 } from "./backlogDir";
+import type { CommandResult, RunCommand } from "./runCommand";
 import { fixturePath } from "../test/fixtures";
 
 const BACKLOG_DIR = fixturePath("backlog-data");
@@ -170,7 +169,7 @@ describe("resolveWslBacklogDir", () => {
     const [file, args, options] = calls[0];
     assert.equal(file, "wsl.exe");
     assert.ok(args.includes("wslpath"));
-    assert.equal(options.env.WSL_UTF8, "1");
+    assert.equal(options.env?.WSL_UTF8, "1");
   });
 
   it("終了コードが 0 以外なら、エラーのメッセージを添えて reject する", async () => {

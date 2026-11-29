@@ -50,7 +50,13 @@ const GIT_INFO_TTL_MS = 60_000;
 const RELOAD_DELAY_MS = 200;
 const POLL_INTERVAL_MS = 3_000;
 
-const getGitInfo = createTtlCache(readGitInfo, GIT_INFO_TTL_MS);
+// git が時間内に応答しなかった結果は覚えず、次の読み込みで読み直す
+const getGitInfo = createTtlCache(
+  readGitInfo,
+  GIT_INFO_TTL_MS,
+  Date.now,
+  (info) => !info.timedOut,
+);
 const getWslBacklogDir = createResolveCache(() => resolveWslBacklogDir());
 
 let currentPanel: vscode.WebviewPanel | undefined;
