@@ -287,6 +287,57 @@ describe("createPoller", () => {
     assert.equal(calls, 1);
   });
 
+  /** 呼ばれた回数を数え、finish を呼ぶまで終わらない check */
+  function pendingCheck() {
+    const state = { calls: 0, finish: () => {} };
+    const check = () => {
+      state.calls++;
+      return new Promise<void>((resolve) => (state.finish = resolve));
+    };
+    return { state, check };
+  }
+
+  it("確かめている途中で前に出し直しても重ねず、終わったあとに1回だけ確かめ直す", async () => {
+    const { state, check } = pendingCheck();
+    const poller = createPoller(check, 3000);
+
+    poller.checkNow();
+    poller.stop();
+    poller.checkNow();
+    poller.stop();
+    poller.checkNow();
+    await tick(10_000);
+    assert.equal(state.calls, 1);
+
+    state.finish();
+    await settle();
+    assert.equal(state.calls, 2);
+
+    state.finish();
+    await settle();
+    assert.equal(state.calls, 2);
+    await tick(3000);
+    assert.equal(state.calls, 3);
+  });
+
+  it("確かめている途中で start しても重ねず、終わってから間隔を数える", async () => {
+    const { state, check } = pendingCheck();
+    const poller = createPoller(check, 3000);
+
+    poller.checkNow();
+    poller.stop();
+    poller.start();
+    await tick(10_000);
+    assert.equal(state.calls, 1);
+
+    state.finish();
+    await settle();
+    await tick(2999);
+    assert.equal(state.calls, 1);
+    await tick(1);
+    assert.equal(state.calls, 2);
+  });
+
   it("確かめるのが失敗しても、繰り返しを続ける", async () => {
     let calls = 0;
     const poller = createPoller(async () => {

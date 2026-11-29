@@ -82,14 +82,14 @@ export async function hasPollTargetChanged(
 export interface Poller {
   /** intervalMs 後から、繰り返し確かめる。すでに動いていれば待ち直す */
   start(): void;
-  /** すぐに確かめて、そこから繰り返す */
+  /** すぐに確かめて、そこから繰り返す。確かめている途中なら、終わったあとにもう一度確かめる */
   checkNow(): void;
-  /** 繰り返しをやめる */
+  /** 繰り返しをやめる。確かめている途中の check は止まらない */
   stop(): void;
 }
 
 /**
- * check を intervalMs ごとに繰り返す。前の check が終わってから次を待ち始めるため、遅くても重ならない。
+ * check を intervalMs ごとに繰り返す。前の check が終わってから次を待ち始め、遅くても check は重ならない。
  * check が reject しても繰り返しは続ける。
  */
 export function createPoller(
@@ -97,34 +97,65 @@ export function createPoller(
   intervalMs: number,
 ): Poller {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // stop や待ち直しの前に始めた check が、終わったあとに次を予約しないようにするための世代
-  let generation = 0;
-  const stop = () => {
-    generation++;
+  let active = false;
+  let running = false;
+  /** 確かめている途中で、すぐに確かめるよう頼まれた */
+  let immediateRequested = false;
+
+  const clear = () => {
     clearTimeout(timer);
     timer = undefined;
   };
+  const schedule = () => {
+    clear();
+    timer = setTimeout(run, intervalMs);
+  };
   const run = async () => {
-    const current = generation;
+    // stop しても途中の check は止まらないため、終わるまでは次を始めない
+    if (running) {
+      return;
+    }
+    running = true;
     try {
       await check();
     } catch {
       // 一時的に読めないことがあるため、次の回でもう一度確かめる
     }
-    if (current === generation) {
-      timer = setTimeout(run, intervalMs);
+    running = false;
+    if (!active) {
+      return;
+    }
+    if (immediateRequested) {
+      immediateRequested = false;
+      void run();
+    } else {
+      schedule();
     }
   };
+
   return {
     start() {
-      stop();
-      timer = setTimeout(run, intervalMs);
+      active = true;
+      immediateRequested = false;
+      // 途中の check があれば、終わったあとに予約される
+      if (!running) {
+        schedule();
+      }
     },
     checkNow() {
-      stop();
-      void run();
+      active = true;
+      clear();
+      if (running) {
+        immediateRequested = true;
+      } else {
+        void run();
+      }
     },
-    stop,
+    stop() {
+      active = false;
+      immediateRequested = false;
+      clear();
+    },
   };
 }
 
