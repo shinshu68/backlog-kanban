@@ -57,20 +57,26 @@ export async function resolveBacklogDir(
   } else {
     dir = defaultBacklogDir(homeDir);
   }
-  return (await isDirectory(dir))
+  const message = await findDirProblem(dir);
+  return message === undefined
     ? { kind: "resolved", dir }
-    : { kind: "unavailable", dir, message: "フォルダがありません。" };
+    : { kind: "unavailable", dir, message };
 }
 
 function pathModule(platform: NodeJS.Platform): path.PlatformPath {
   return platform === "win32" ? path.win32 : path.posix;
 }
 
-async function isDirectory(dir: string): Promise<boolean> {
+/** フォルダとして使えない理由を返す。使えれば undefined を返す */
+async function findDirProblem(dir: string): Promise<string | undefined> {
+  const missing = "フォルダがありません。";
   try {
-    return (await stat(dir)).isDirectory();
-  } catch {
-    return false;
+    return (await stat(dir)).isDirectory() ? undefined : missing;
+  } catch (error) {
+    const { code, message } = error as NodeJS.ErrnoException;
+    return code === "ENOENT"
+      ? missing
+      : `フォルダを確かめられませんでした。${message}`;
   }
 }
 
@@ -99,7 +105,8 @@ export async function resolveWslBacklogDir(
   }
   const output = result.stdout.toString("utf8").trim();
   if (result.exitCode !== 0 || !output.startsWith("\\\\")) {
-    const detail = result.stderr.toString("utf8").trim();
+    // wsl.exe 自身のメッセージ (ディストリビューションがないなど) は標準出力に出る
+    const detail = result.stderr.toString("utf8").trim() || output;
     throw new Error(
       `wsl.exe で backlog-data のパスを求められませんでした (終了コード ${result.exitCode})。${detail}`,
     );
