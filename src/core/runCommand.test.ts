@@ -55,6 +55,32 @@ describe("runCommand", () => {
     },
   );
 
+  it("子孫が出力のパイプを持ったまま残っても、上限の時間を過ぎたら返る", async () => {
+    const script = `require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], { stdio: ["ignore", "inherit", "inherit"], detached: true }).unref(); process.stdout.write("out")`;
+    const startedAt = Date.now();
+
+    const result = await runCommand(node, ["-e", script], { timeoutMs: 2_000 });
+
+    assert.ok(Date.now() - startedAt < 6_000);
+    assert.equal(result.timedOut, true);
+    assert.equal(result.stdout.toString(), "out");
+  });
+
+  it(
+    "子が SIGTERM を無視しても、上限の時間を過ぎたら止める",
+    // Windows にはシグナルがなく、taskkill /f で止めるため
+    { skip: process.platform === "win32" },
+    async () => {
+      const script = `process.on("SIGTERM", () => {}); setTimeout(() => {}, 10000)`;
+      const startedAt = Date.now();
+
+      const result = await runCommand(node, ["-e", script], { timeoutMs: 2_000 });
+
+      assert.ok(Date.now() - startedAt < 6_000);
+      assert.equal(result.timedOut, true);
+    },
+  );
+
   it("コマンドがなければ、起動できなかった理由を返す", async () => {
     const result = await runCommand("no-such-command-bk", [], { timeoutMs: 10_000 });
 
