@@ -208,6 +208,17 @@ async function reloadKanban(panel: vscode.WebviewPanel): Promise<void> {
   let before: FileSnapshot | undefined;
   try {
     location = await currentBacklogDir();
+    // 閉じたタブや古い読み込みが、監視を張り直さないようにする
+    if (panel !== currentPanel || loadId !== latestLoadId) {
+      return;
+    }
+    // 読み込みの間の変更の知らせを受けられるよう、読み込む前に監視を始める。
+    // WSL の UNC パスは変更の知らせが届かないため、監視せずに一定間隔で確かめる
+    watchBacklogDir(
+      location.kind === "resolved" && !isWslUncPath(location.dir)
+        ? location.dir
+        : undefined,
+    );
     if (location.kind === "unavailable") {
       screen = {
         kind: "backlogDirUnavailable",
@@ -239,12 +250,6 @@ async function reloadKanban(panel: vscode.WebviewPanel): Promise<void> {
   if (panel !== currentPanel || loadId !== latestLoadId) {
     return;
   }
-  // WSL の UNC パスは変更の知らせが届かないため、監視せずに一定間隔で確かめる
-  watchBacklogDir(
-    location?.kind === "resolved" && !isWslUncPath(location.dir)
-      ? location.dir
-      : undefined,
-  );
   shownProject = screen.kind === "board" ? screen.projectName : undefined;
   triggerPaths =
     screen.kind === "board" ? reloadTriggerPaths(screen) : undefined;

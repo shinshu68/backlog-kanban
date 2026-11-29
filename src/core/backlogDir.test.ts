@@ -87,6 +87,35 @@ describe("resolveBacklogDir", () => {
     assert.equal(resolution.kind, "unavailable");
   });
 
+  it(
+    "権限がなくてフォルダを確かめられなければ、エラーの内容を返す",
+    // Windows の chmod では読めなくできず、root は権限がなくても読めるため
+    { skip: process.platform === "win32" || process.getuid?.() === 0 },
+    async () => {
+      const parent = fs.mkdtempSync(path.join(os.tmpdir(), "backlog-kanban-"));
+      const dir = path.join(parent, "backlog-data");
+      fs.mkdirSync(dir);
+      fs.chmodSync(parent, 0o000);
+      try {
+        const resolution = await resolveBacklogDir({
+          settingDir: dir,
+          platform: process.platform,
+          homeDir: "/home/user",
+          resolveWslDir: failingWslDir(),
+        });
+
+        assert.equal(resolution.kind, "unavailable");
+        assert.match(
+          resolution.kind === "unavailable" ? resolution.message : "",
+          /フォルダを確かめられませんでした。.*EACCES/,
+        );
+      } finally {
+        fs.chmodSync(parent, 0o700);
+        fs.rmSync(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("Windows で設定がなければ、WSL 側のパスを使う", async () => {
     const resolution = await resolveBacklogDir({
       settingDir: undefined,
@@ -179,6 +208,15 @@ describe("resolveWslBacklogDir", () => {
     });
 
     await assert.rejects(resolveWslBacklogDir(run), /終了コード 4294967295.*エラーE/);
+  });
+
+  it("標準エラーが空なら、標準出力に出たメッセージを添えて reject する", async () => {
+    const { run } = runReturning({
+      exitCode: 4294967295,
+      stdout: Buffer.from("エラーO\r\n"),
+    });
+
+    await assert.rejects(resolveWslBacklogDir(run), /終了コード 4294967295.*エラーO/);
   });
 
   it("出力が Windows の UNC パスでなければ reject する", async () => {

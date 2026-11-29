@@ -18,7 +18,7 @@ export type RunCommand = (
 
 /**
  * コマンドを実行し、終了コードと出力を返す。失敗しても reject しない。
- * timeoutMs を過ぎたら、子のプロセスごと止める。
+ * timeoutMs を過ぎたら、子のプロセスごと止め、出力はそこまでに受け取った分を返す。
  */
 export const runCommand: RunCommand = (file, args, options) =>
   new Promise((resolve) => {
@@ -53,10 +53,18 @@ export const runCommand: RunCommand = (file, args, options) =>
           "taskkill",
           ["/pid", String(child.pid), "/t", "/f"],
           { windowsHide: true },
-          () => {},
+          (error) => {
+            if (error) {
+              child.kill();
+            }
+          },
         );
       } else {
-        child.kill();
+        // 既定の SIGTERM は子が無視でき、終了するまで返らないため
+        child.kill("SIGKILL");
       }
+      // execFile は出力のパイプが閉じるまで callback を呼ばず、止め損ねた子孫がパイプを持つと返らないため
+      child.stdout?.destroy();
+      child.stderr?.destroy();
     }, options.timeoutMs);
   });
