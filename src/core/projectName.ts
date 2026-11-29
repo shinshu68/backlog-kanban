@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import * as path from "node:path";
-import { promisify } from "node:util";
 
-const execFileAsync = promisify(execFile);
+import { runCommand, type RunCommand } from "./runCommand";
 
 /** git が応答しないときに、カンバンを開く処理を止めないための上限 */
 const GIT_TIMEOUT_MS = 5_000;
@@ -12,6 +10,8 @@ export interface GitInfo {
   originUrl?: string;
   /** git のトップディレクトリのパス。リポジトリでない、git がない場合は undefined */
   topLevel?: string;
+  /** git が上限の時間内に応答せず、読めなかった項目があるとき true */
+  timedOut?: boolean;
 }
 
 /**
@@ -43,26 +43,60 @@ export function repoNameFromUrl(url: string): string | undefined {
 /**
  * フォルダの git の情報を読む。読めなかった項目は undefined にする。
  */
-export async function readGitInfo(folderPath: string): Promise<GitInfo> {
+export async function readGitInfo(
+  folderPath: string,
+  run: RunCommand = runCommand,
+): Promise<GitInfo> {
+  let timedOut = false;
+  const runGit = async (args: string[]): Promise<string | undefined> => {
+    const command = gitCommand(folderPath, args, process.platform);
+    const result = await run(command.file, command.args, {
+      timeoutMs: GIT_TIMEOUT_MS,
+    });
+    timedOut ||= result.timedOut;
+    if (result.exitCode !== 0) {
+      return undefined;
+    }
+    return result.stdout.toString("utf8").trim() || undefined;
+  };
   const [originUrl, topLevel] = await Promise.all([
-    runGit(folderPath, ["remote", "get-url", "origin"]),
-    runGit(folderPath, ["rev-parse", "--show-toplevel"]),
+    runGit(["remote", "get-url", "origin"]),
+    runGit(["rev-parse", "--show-toplevel"]),
   ]);
-  return { originUrl, topLevel };
+  return timedOut ? { originUrl, topLevel, timedOut } : { originUrl, topLevel };
 }
 
-async function runGit(
+/**
+ * フォルダで git を実行するコマンドを返す。
+ * Windows で WSL 側のフォルダ (`\\wsl.localhost\<ディストリビューション>\...`) を開いているときは、WSL 側の git を呼ぶ。
+ */
+export function gitCommand(
   folderPath: string,
-  args: string[],
-): Promise<string | undefined> {
-  try {
-    const { stdout } = await execFileAsync("git", ["-C", folderPath, ...args], {
-      timeout: GIT_TIMEOUT_MS,
-    });
-    return stdout.trim() || undefined;
-  } catch {
-    return undefined;
+  args: readonly string[],
+  platform: NodeJS.Platform,
+): { file: string; args: string[] } {
+  // Windows の git は、所有者が違う WSL 側のリポジトリを dubious ownership で拒むため。
+  // safe.directory を渡すと、他人の置いた設定でコマンドが動くのを防ぐ保護が外れるため使わない
+  const wsl =
+    platform === "win32"
+      ? /^\\\\wsl(?:\.localhost|\$)\\([^\\]+)(\\.*)?$/i.exec(folderPath)
+      : null;
+  if (!wsl) {
+    return { file: "git", args: ["-C", folderPath, ...args] };
   }
+  const [, distro, rest = "\\"] = wsl;
+  return {
+    file: "wsl.exe",
+    args: [
+      "-d",
+      distro,
+      "--cd",
+      rest.replace(/\\/g, "/"),
+      "-e",
+      "git",
+      ...args,
+    ],
+  };
 }
 
 // Windows の git は `C:/Users/...` のように `/` 区切りでパスを返すため、

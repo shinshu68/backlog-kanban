@@ -73,4 +73,18 @@ describe("createTtlCache", () => {
     assert.equal(await get("a"), "ok");
     assert.equal(attempts, 2);
   });
+
+  it("shouldKeep が false を返した結果は覚えず、次の呼び出しで読み込み直す", async () => {
+    let calls = 0;
+    const get = createTtlCache(
+      async () => ++calls,
+      60_000,
+      () => 0,
+      (value) => value > 1,
+    );
+
+    assert.equal(await get("a"), 1);
+    assert.equal(await get("a"), 2);
+    assert.equal(await get("a"), 2);
+  });
 });

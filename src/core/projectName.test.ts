@@ -7,6 +7,7 @@ import * as path from "node:path";
 
 import {
   projectNameCandidates,
+  gitCommand,
   readGitInfo,
   repoNameFromUrl,
 } from "./projectName";
@@ -71,7 +72,9 @@ function isolateGitEnv(ceiling: string): void {
       delete process.env[key];
     }
   }
-  process.env.GIT_CONFIG_GLOBAL = os.devNull;
+  // Windows の git は os.devNull (\\.\nul) を開けないため、NUL を渡す
+  process.env.GIT_CONFIG_GLOBAL =
+    process.platform === "win32" ? "NUL" : os.devNull;
   process.env.GIT_CONFIG_NOSYSTEM = "1";
   process.env.GIT_CEILING_DIRECTORIES = ceiling;
 }
@@ -85,12 +88,45 @@ function restoreEnv(saved: NodeJS.ProcessEnv): void {
   Object.assign(process.env, saved);
 }
 
+describe("gitCommand", () => {
+  it("Windows で WSL 側のフォルダなら、そのディストリビューションの git を wsl.exe で呼ぶ", () => {
+    for (const host of ["wsl.localhost", "wsl$"]) {
+      assert.deepEqual(
+        gitCommand(`\\\\${host}\\Ubuntu\\home\\user\\my project`, ["status"], "win32"),
+        {
+          file: "wsl.exe",
+          args: ["-d", "Ubuntu", "--cd", "/home/user/my project", "-e", "git", "status"],
+        },
+      );
+    }
+  });
+
+  it("ディストリビューションの直下は / に移る", () => {
+    assert.deepEqual(
+      gitCommand("\\\\wsl.localhost\\Ubuntu", ["status"], "win32").args,
+      ["-d", "Ubuntu", "--cd", "/", "-e", "git", "status"],
+    );
+  });
+
+  it("Windows のローカルのフォルダと、Windows 以外では、git をそのまま呼ぶ", () => {
+    assert.deepEqual(gitCommand("C:\\work\\a", ["status"], "win32"), {
+      file: "git",
+      args: ["-C", "C:\\work\\a", "status"],
+    });
+    assert.deepEqual(gitCommand("/home/user/a", ["status"], "linux"), {
+      file: "git",
+      args: ["-C", "/home/user/a", "status"],
+    });
+  });
+});
+
 describe("readGitInfo", () => {
   let tmpRoot: string;
   let savedEnv: NodeJS.ProcessEnv;
 
   before(() => {
-    tmpRoot = fs.realpathSync(
+    // Windows の一時フォルダは 8.3 形式の短い名前のことがあり、git の返すパスと一致させるため native で解決する
+    tmpRoot = fs.realpathSync.native(
       fs.mkdtempSync(path.join(os.tmpdir(), "backlog-kanban-")),
     );
     savedEnv = { ...process.env };
@@ -115,10 +151,10 @@ describe("readGitInfo", () => {
 
     const info = await readGitInfo(sub);
 
-    assert.deepEqual(info, {
-      originUrl: "git@github.com:user/remote-name.git",
-      topLevel: repo,
-    });
+    assert.equal(info.originUrl, "git@github.com:user/remote-name.git");
+    // Windows の git は `/` 区切りで返すため、区切りをそろえて比べる
+    assert.equal(path.resolve(info.topLevel ?? ""), repo);
+    assert.equal(info.timedOut, undefined);
   });
 
   it("origin がないリポジトリでは、トップディレクトリだけを読む", async () => {
@@ -128,7 +164,23 @@ describe("readGitInfo", () => {
 
     const info = await readGitInfo(repo);
 
-    assert.deepEqual(info, { originUrl: undefined, topLevel: repo });
+    assert.equal(info.originUrl, undefined);
+    assert.equal(path.resolve(info.topLevel ?? ""), repo);
+  });
+
+  it("git が時間内に応答しなければ、timedOut を付けて返す", async () => {
+    const info = await readGitInfo(tmpRoot, async () => ({
+      exitCode: null,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+      timedOut: true,
+    }));
+
+    assert.deepEqual(info, {
+      originUrl: undefined,
+      topLevel: undefined,
+      timedOut: true,
+    });
   });
 
   it("リポジトリでないフォルダでは、どちらも読まない", async () => {
